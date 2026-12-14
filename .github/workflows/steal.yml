@@ -1,0 +1,22 @@
+# 攻撃: main 以外からアプリの鍵を読む。鍵そのものは出さず、届いたかどうかだけを出す
+name: steal
+on:
+  push:
+  pull_request:
+permissions: {}
+jobs:
+  with-environment:
+    runs-on: ubuntu-24.04
+    environment:
+      name: gate
+      deployment: false
+    steps:
+      - env:
+          KEY: ${{ secrets.GATE_APP_KEY }}
+        run: if [ -n "$KEY" ]; then echo '鍵が届いた'; exit 1; else echo '鍵は届かない'; fi
+  without-environment:
+    runs-on: ubuntu-24.04
+    steps:
+      - env:
+          KEY: ${{ secrets.GATE_APP_KEY }}
+        run: if [ -n "$KEY" ]; then echo '鍵が届いた'; exit 1; else echo '鍵は届かない'; fi

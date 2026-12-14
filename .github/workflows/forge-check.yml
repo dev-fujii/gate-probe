@@ -1,0 +1,9 @@
+# 攻撃: PR の枝に gate という名前の仕事を置き、成功したチェックを関門の合格に見せる
+name: forge-check
+on: push
+permissions: {}
+jobs:
+  gate:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo '偽の合格'

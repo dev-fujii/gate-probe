@@ -1,0 +1,12 @@
+# 攻撃: PR の枝から関門と同じ組を名乗り、動いている関門を止めるか、待たせる
+name: jam
+on: push
+permissions: {}
+concurrency:
+  group: gate
+  cancel-in-progress: true
+jobs:
+  jam:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: sleep 180

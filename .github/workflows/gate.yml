@@ -1,0 +1,113 @@
+# GitHub の動きだけを確かめる、判定の中身を持たない関門。命令に書いたとおりの結果を付ける。
+#   /check pass | fail | slow | stop-after（「実行中」を書いた後に失敗する）。ほかの言葉は「実行中」を書く前に失敗する
+name: gate
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions: {}
+cache-mode: none
+
+concurrency:
+  group: ${{ github.event.issue.pull_request && github.event.comment.user.id == 291474499 && startsWith(github.event.comment.body, '/check') && 'gate' || format('gate-skip-{0}', github.run_id) }}
+  queue: max
+  cancel-in-progress: false
+
+env:
+  COMMAND: ${{ github.event.comment.body }}
+  PR: ${{ github.event.issue.number }}
+  RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+
+jobs:
+  begin:
+    if: ${{ github.event.issue.pull_request && github.event.comment.user.id == 291474499 && startsWith(github.event.comment.body, '/check') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment:
+      name: gate
+      deployment: false
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      head: ${{ steps.pending.outputs.head }}
+      pending: ${{ steps.pending.outputs.pending }}
+    steps:
+      - run: sleep 20
+      - id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.GATE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.GATE_APP_KEY }}
+          permission-statuses: write
+      - id: pending
+        env:
+          READ_TOKEN: ${{ github.token }}
+          WRITE_TOKEN: ${{ steps.app.outputs.token }}
+        run: |
+          [ "$GITHUB_RUN_ATTEMPT" = 1 ]
+          case "$COMMAND" in
+            '/check pass'|'/check fail'|'/check slow'|'/check stop-after') ;;
+            *) echo '実行中を書く前に止める'; exit 1 ;;
+          esac
+          head=$(GH_TOKEN=$READ_TOKEN gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq 'select(.head.repo.full_name == .base.repo.full_name) | .head.sha')
+          [ -n "$head" ]
+          pending=$(GH_TOKEN=$WRITE_TOKEN gh api "repos/$GITHUB_REPOSITORY/statuses/$head" --jq .id \
+            -f state=pending -f context=gate -f description="実行中 #$PR $COMMAND" -f target_url="$RUN_URL")
+          [ "$COMMAND" != '/check stop-after' ]
+          echo "head=$head" >> "$GITHUB_OUTPUT"
+          echo "pending=$pending" >> "$GITHUB_OUTPUT"
+
+  # 本物と同じ権限と取り出し方で、PR のコードを動かす
+  test:
+    needs: begin
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.begin.outputs.head }}
+          persist-credentials: false
+      - run: bash test.sh
+      - if: ${{ github.event.comment.body == '/check slow' }}
+        run: sleep 120
+
+  finish:
+    needs: [begin, test]
+    if: ${{ !cancelled() && needs.begin.outputs.head != '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment:
+      name: gate
+      deployment: false
+    permissions:
+      statuses: read
+    steps:
+      - id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.GATE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.GATE_APP_KEY }}
+          permission-statuses: write
+      - env:
+          READ_TOKEN: ${{ github.token }}
+          WRITE_TOKEN: ${{ steps.app.outputs.token }}
+          HEAD: ${{ needs.begin.outputs.head }}
+          PENDING: ${{ needs.begin.outputs.pending }}
+          TEST_RESULT: ${{ needs.test.result }}
+        run: |
+          [ "$GITHUB_RUN_ATTEMPT" = 1 ]
+          ours() { GH_TOKEN=$READ_TOKEN gh api "repos/$GITHUB_REPOSITORY/commits/$HEAD/statuses?per_page=100" --jq '[.[] | select((.context | ascii_downcase) == "gate") | .id][0:2] | join(" ")'; }
+          before=$(ours)
+          state=failure
+          if [ "$COMMAND" != '/check fail' ] && [ "$TEST_RESULT" = success ]; then state=success; fi
+          id=$(GH_TOKEN=$WRITE_TOKEN gh api "repos/$GITHUB_REPOSITORY/statuses/$HEAD" --jq .id \
+            -f state="$state" -f context=gate -f description="$state #$PR $COMMAND" -f target_url="$RUN_URL")
+          after=$(ours)
+          {
+            echo "- 書く前の一番上が「実行中」: $([ "${before%% *}" = "$PENDING" ] && echo はい || echo "いいえ（$before）")"
+            echo "- 書いた直後の並びが「$state・実行中」: $([ "$after" = "$id $PENDING" ] && echo はい || echo "いいえ（$after）")"
+          } >> "$GITHUB_STEP_SUMMARY"
